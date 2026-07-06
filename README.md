@@ -148,7 +148,7 @@ endpos) with per-field write enables to prevent stale-data corruption.
 
 在作者[Peng Bo](https://github.com/BlinkDL)发布[ROSA](https://zhuanlan.zhihu.com/p/1960369250049951081)后，很多人质疑其究竟是否可以训练以及这个东西现在的硬件到底能不能跑。
 
-当时便有了一个念头是否可以在FPGA上运行ROSA，奈何本人当年也是学艺不精，仅仅看了些入门课程就草草放弃了相关学习，如今已经功力散尽。
+当时便有了一个念头是否可以在FPGA上运行ROSA，在自己的认知里ROSA机制非常适合在FPGA上运算，奈何本人当年也是学艺不精，仅仅看了些入门课程就草草放弃了相关学习，如今已经功力散尽。
 
 早些时候的Vibe coding模型编写verilog也是纯属扯淡。近日无事，翻出了当年的开发板，一开始让DeepseekV4PRO编写，然而一直卡在仿真，烧了近3亿token。
 
