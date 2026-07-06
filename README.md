@@ -144,6 +144,20 @@ Each `rosa_core` implements a 23-state FSM that cycles through:
 The FSM uses 4 dual-port M9K RAM blocks per channel (trans, link, depth,
 endpos) with per-field write enables to prevent stale-data corruption.
 
+## 作者注
+
+在作者[Peng Bo](https://github.com/BlinkDL)发布[ROSA](https://zhuanlan.zhihu.com/p/1960369250049951081)后，很多人质疑其究竟是否可以训练以及这个东西现在的硬件到底能不能跑。
+
+当时便有了一个念头是否可以在FPGA上运行ROSA，奈何本人当年也是学艺不精，仅仅看了些入门课程就草草放弃了相关学习，如今已经功力散尽。
+
+早些时候的Vibe coding模型编写verilog也是纯属扯淡。近日无事，翻出了当年的开发板，一开始让DeepseekV4PRO编写，然而一直卡在仿真，烧了近3亿token。
+
+正当要放弃时经人提醒可以让fable 5试试，结果直接秒杀。看着claude code在直接调试我的开发板，仿佛看见原子弹爆炸后面忘了。
+
+总之结果是比较积极的，一个十六年前的芯片用0.2w的功耗在eager实现里跑出了6x的速度。当然现在ROSA已经有了很多又快又能在GPU跑又能训练的变种了，这个意义不是很大。仅供娱乐。
+
+IO用的网线，芯片本身算力也不太行，如果用现在的芯片在PCIE上应该有更好的结果。
+
 ## License
 
 MIT
