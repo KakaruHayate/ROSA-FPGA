@@ -1,0 +1,30 @@
+ROSA FPGA Benchmark Results
+============================
+Date: 2026-07-06
+Hardware: AC620 (EP4CE10F17C8N) @ 25 MHz MII, connected via USB-Blaster
+Host: Intel I218-V wired Ethernet, static IP 192.168.0.3/24
+FPGA: 192.168.0.2, MAC 00:0a:35:01:fe:c0, UDP port 0x8000
+
+Job: 256 binary channels × 256 tokens = 65,536 SAM operations
+Reps: 3 (median time)
+
+────────────────────────────────────────────────────────────────────────
+Implementation             job time      tokens/s   vs Python   accuracy
+────────────────────────────────────────────────────────────────────────
+Python (list)               450.9 ms      145,347      1.00x    gold
+Torch CPU                   465.9 ms      140,680      0.97x    100%
+Torch CUDA                  514.2 ms      127,444      0.88x    100%
+FPGA (UDP, 4ch/frame)        73.7 ms      888,697      6.11x    100%
+────────────────────────────────────────────────────────────────────────
+
+Notes:
+- Python and Torch implementations are within 1× of each other —
+  the bottleneck is the serial SAM algorithm (suffix link chain traversal
+  per token), which is inherently sequential and benefits little from
+  GPU parallelism.
+- FPGA processes 4 channels in parallel per clock cycle, achieving 6×
+  throughput despite the 25 MHz MII Ethernet bottleneck (~3.2 Mbps
+  effective data rate). The FPGA's true throughput is higher —
+  the Ethernet link is the limiting factor.
+- Accuracy verified against the Python gold reference at 65,536 tokens
+  per run, with 0 errors across all tested implementations.
