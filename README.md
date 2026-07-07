@@ -1,5 +1,7 @@
 # ROSA-FPGA
 
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/KakaruHayate/ROSA-FPGA)
+
 FPGA accelerator for the **Rapid Online Suffix Automaton (ROSA)** — a core
 component of RWKV-v8's sequence mixing mechanism.
 
