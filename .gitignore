@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Simulation
+*.vvp
+*.vcd
+vectors_qkv_k.hex
+qkv_request_frames.hex
+qkv_expected_frames.hex
+build/
+
+# Quartus generated data
+hardware/**/db/
+hardware/**/incremental_db/
+hardware/**/output_files/
+hardware/**/*.qws
+hardware/**/*.rpt
+hardware/**/*.summary
+hardware/**/*.smsg
+hardware/**/*.pin
+hardware/**/*.jdi
+hardware/**/*.sof
+hardware/**/*.pof
+hardware/**/*.jic
+
+# Local benchmark output
+results/**/*_local.csv
+results/**/*_local.json

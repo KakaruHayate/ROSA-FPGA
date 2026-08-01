@@ -1,0 +1,80 @@
+# AC620 / Cyclone IV E QKV ROSA UDP project
+set_global_assignment -name FAMILY "Cyclone IV E"
+set_global_assignment -name DEVICE EP4CE10F17C8
+set_global_assignment -name TOP_LEVEL_ENTITY rosa_qkv_eth_top
+set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
+
+set_global_assignment -name VERILOG_FILE ../../rtl/qkv/rosa_qkv_core_k.v
+set_global_assignment -name VERILOG_FILE ../../rtl/qkv/rosa_qkv_array_k.v
+set_global_assignment -name VERILOG_FILE ../../rtl/ethernet/rosa_status.v
+set_global_assignment -name VERILOG_FILE ../../rtl/ethernet/iprecieve.v
+set_global_assignment -name VERILOG_FILE ../../rtl/ethernet/ipsend.v
+set_global_assignment -name VERILOG_FILE ../../rtl/ethernet/crc.v
+set_global_assignment -name VERILOG_FILE ../../rtl/ethernet/rosa_qkv_eth_top.v
+set_global_assignment -name SDC_FILE rosa_qkv_eth.sdc
+
+# Default board configuration. Override these parameters per revision.
+set_parameter -name T 256
+set_parameter -name KB 2
+set_parameter -name C 2
+set_parameter -name HAS_SEG 0
+
+# clock / reset
+set_location_assignment PIN_E1 -to FPGA_GCLK1
+set_location_assignment PIN_E16 -to rst
+
+# MII PHY (RTL8201CP)
+set_location_assignment PIN_D14 -to E_RESET
+set_location_assignment PIN_D11 -to E_TXC
+set_location_assignment PIN_A13 -to E_RXC
+set_location_assignment PIN_C14 -to E_TXEN
+set_location_assignment PIN_C11 -to E_TXD[0]
+set_location_assignment PIN_B12 -to E_TXD[1]
+set_location_assignment PIN_A12 -to E_TXD[2]
+set_location_assignment PIN_B11 -to E_TXD[3]
+set_location_assignment PIN_A15 -to E_RXDV
+set_location_assignment PIN_E10 -to E_RXD[0]
+set_location_assignment PIN_B14 -to E_RXD[1]
+set_location_assignment PIN_A14 -to E_RXD[2]
+set_location_assignment PIN_B13 -to E_RXD[3]
+set_location_assignment PIN_F11 -to E_RXER
+
+# status LEDs
+set_location_assignment PIN_A2 -to led[0]
+set_location_assignment PIN_B3 -to led[1]
+set_location_assignment PIN_A4 -to led[2]
+set_location_assignment PIN_A3 -to led[3]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to led[0]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to led[1]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to led[2]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to led[3]
+
+# Optional 7-segment outputs remain virtual until board pins are assigned.
+set_instance_assignment -name VIRTUAL_PIN ON -to seg[0]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg[1]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg[2]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg[3]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg[4]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg[5]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg[6]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg[7]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg_sel[0]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg_sel[1]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg_sel[2]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg_sel[3]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg_sel[4]
+set_instance_assignment -name VIRTUAL_PIN ON -to seg_sel[5]
+
+set_instance_assignment -name FAST_INPUT_REGISTER ON -to E_RXD[0]
+set_instance_assignment -name FAST_INPUT_REGISTER ON -to E_RXD[1]
+set_instance_assignment -name FAST_INPUT_REGISTER ON -to E_RXD[2]
+set_instance_assignment -name FAST_INPUT_REGISTER ON -to E_RXD[3]
+set_instance_assignment -name FAST_INPUT_REGISTER ON -to E_RXDV
+set_instance_assignment -name FAST_INPUT_REGISTER ON -to E_RXER
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to E_TXD[0]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to E_TXD[1]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to E_TXD[2]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to E_TXD[3]
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to E_TXEN
+
+set_global_assignment -name LAST_QUARTUS_VERSION 13.0

@@ -1,164 +1,185 @@
-# ROSA-FPGA
+# RWKV8-ROSA-FPGA
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/KakaruHayate/ROSA-FPGA)
+FPGA implementations of Rapid Online Suffix Automata used by
+[RWKV-v8](https://github.com/BlinkDL/RWKV-LM/tree/main/RWKV-v8), including the
+original 1-bit ROSA path and the three-stream **rosaQKV** algorithm.
 
-FPGA accelerator for the **Rapid Online Suffix Automaton (ROSA)** — a core
-component of RWKV-v8's sequence mixing mechanism.
+The QKV core is parameterized by symbol width and implements verified dense
+transition tables for **1-bit, 2-bit, and 4-bit symbols**. An 8-bit dense
+instance is documented but does not fit the target Cyclone IV EP4CE10; see
+[Why 8-bit does not fit](#why-8-bit-does-not-fit-ep4ce10).
 
-Implements the standard 1-bit Suffix Automaton (SAM) in hardware on a
-Cyclone IV E (EP4CE10), achieving **6× throughput** over pure Python
-despite a 25 MHz MII Ethernet bottleneck.
+## Supported implementations
 
-## What is ROSA?
+| Path | Symbol width | FPGA implementation | Verification status |
+|---|---:|---|---|
+| Original ROSA | 1 bit | `rtl/rosa_core.v`, `rtl/rosa_array.v` | core simulation and AC620 UDP hardware |
+| RWKV-v8 rosaQKV | 1 bit | `rtl/qkv/rosa_qkv_core_k.v` with `KB=1` | oracle and RTL regression |
+| RWKV-v8 rosaQKV | 2 bit | same core with `KB=2` | RTL, UDP simulation, Quartus, AC620 soak test |
+| RWKV-v8 rosaQKV | 4 bit | same core with `KB=4` | 260222 oracle, RTL, UDP simulation, Quartus, AC620 soak test |
+| RWKV-v8 rosaQKV | 8 bit | dense transition analysis only | does not fit EP4CE10 |
 
-ROSA (Rapid Online Suffix Automaton) is an online algorithm that builds
-a suffix automaton incrementally over a binary sequence. For each position
-`i`, it finds the longest suffix of `x[:i+1]` that occurred before,
-and outputs `y[i] = x[e+1]` (the symbol that followed the previous
-occurrence), or `-1` if no such suffix exists.
+The QKV implementation follows the query-before-insert ordering and persistent
+query cursor used by RWKV-v8 rosaQKV. The 4-bit implementation was checked
+against the direct longest/recent-match semantics in
+[`260222_rosa4bitLM_L12.py`](https://github.com/BlinkDL/RWKV-LM/blob/main/RWKV-v8/260222_rosa4bitLM_L12.py).
 
-Reference: [RWKV-v8 (251014_rosa_1bit_layer.py)](https://github.com/BlinkDL/RWKV-LM)
+## Repository layout
 
-## Repository Structure
-
-```
-ROSA-FPGA/
-├── rtl/                    # Verilog RTL source
-│   ├── rosa_core.v         # Single-channel SAM core (23-state FSM)
-│   ├── rosa_array.v        # C-channel parallel wrapper
-│   └── tb_rosa_core.v      # Icarus Verilog testbench
-├── scripts/
-│   ├── gen_gold.py         # Pure Python gold reference
-│   └── benchmark.py        # Cross-platform benchmark harness
-├── results/
-│   └── benchmark.txt       # Benchmark results
-├── README.md               # This file
-└── DEVELOPER.md            # Migration and development guide
-```
-
-## Hardware Requirements
-
-### Tested Configuration
-
-| Component | Detail |
-|-----------|--------|
-| FPGA Board | AC620 (Altera) with EP4CE10F17C8N |
-| PHY | RTL8201CP (10/100M MII) |
-| Clock | 25 MHz (from PHY, E_RXC / E_TXC) |
-| FPGA Logic | 4,914 LE (48%), 18 M9K (39%) |
-| Host Connection | Wired Ethernet, static IP 192.168.0.0/24 |
-| FPGA IP/MAC | 192.168.0.2 / 00:0a:35:01:fe:c0 |
-| Host IP/MAC | 192.168.0.3 / (adapter-specific) |
-| Protocol | UDP port 0x8000 |
-| Toolchain | Quartus II 13.0, Icarus Verilog 12.0 |
-
-### Minimum Requirements
-
-- Any Cyclone IV / Max 10 / similar FPGA with ≥ 4 M9K blocks and ≥ 3K LE
-- Ethernet PHY with MII interface (or UART, see DEVELOPER.md)
-- Quartus (or open-source toolchain) for synthesis
-
-## Protocol
-
-The FPGA communicates via UDP on port 0x8000:
-
-```
-Request:  T bytes, byte k = {ch3_bit, ch2_bit, ch1_bit, ch0_bit}
-          (low 4 bits, one bit per channel)
-Reply:    T bytes, byte k = {y3[1:0], y2[1:0], y1[1:0], y0[1:0]}
-          y encoding: 00 = -1, 01 = 0, 10 = +1
+```text
+rtl/
+  rosa_core.v, rosa_array.v       original 1-bit ROSA
+  qkv/                            parameterized 1/2/4-bit rosaQKV
+  ethernet/                       MII UDP integration, CRC and status
+sim/qkv/                          core, multi-frame and fault testbenches
+scripts/qkv/                      gold model, semantic checks and benchmarks
+hardware/ac620/                   Quartus project for EP4CE10F17C8
+results/qkv/                      resource and benchmark reports
+DEVELOPER.md                      build, porting and verification guide
 ```
 
-The FPGA processes all 4 channels in parallel. Each frame is an independent
-sequence — the FPGA resets its SAM cores at the start of each frame.
+## rosaQKV algorithm
 
-## Quick Start
+For each token, one channel consumes `q`, `k`, and `v` symbols:
 
-### 1. Simulate the RTL
+1. resume the persistent query cursor and walk Q through the K automaton;
+2. select the longest valid previous match and return its successor V symbol;
+3. insert the current K symbol into the suffix automaton;
+4. update end positions along suffix links.
+
+A no-match result is carried separately from `y_sym`; it is not conflated with
+symbol zero.
+
+## UDP protocol
+
+Default endpoint: FPGA `192.168.0.2`, UDP port `0x8000`. Host address defaults
+to `192.168.0.3` in the Python client and can be overridden in the script.
+The reply destination MAC is learned from the accepted request frame.
+
+For sequence length `T`:
+
+```text
+Request payload: 3*T bytes
+  byte[3*i+0] = packed Q symbols, channel 0 in the least-significant bits
+  byte[3*i+1] = packed K symbols
+  byte[3*i+2] = packed V symbols
+
+Reply payload: T bytes
+  channel c occupies KB+1 bits at c*(KB+1)
+  bits [KB-1:0] = y_sym
+  bit  [KB]     = nomatch
+```
+
+The byte protocol requires both `C*KB <= 8` and `C*(KB+1) <= 8`. Tested
+board configurations are KB2/C2 and KB4/C1.
+
+The receiver verifies Ethernet CRC32 and the exact IP/UDP length, drops invalid
+frames, and re-arms without emitting a reply. MII RX and TX use separate clock
+domains with explicit completion handshakes.
+
+## Quick start
+
+### Original 1-bit core
 
 ```bash
-# Install Icarus Verilog (iverilog)
 cd rtl
 iverilog -g2012 -o tb_rosa_core.vvp tb_rosa_core.v rosa_core.v
 vvp tb_rosa_core.vvp
 ```
 
-### 2. Generate Python gold reference
+### Parameterized QKV core
+
+Generate vectors and run a configuration from the repository root:
 
 ```bash
-cd scripts
-python gen_gold.py --T 256 --samples 1000 --out gold.npz
+python scripts/qkv/run_core_regression.py --KB 2 --samples 20 --tokens 256
+python scripts/qkv/run_core_regression.py --KB 4 --samples 20 --tokens 256
 ```
 
-### 3. Run the benchmark
+Check the software oracle against direct RWKV-v8 longest/recent-match semantics:
 
 ```bash
-# Requires a configured FPGA board
-python benchmark.py --T 256 --W 256 --reps 3
-
-# Skip FPGA test (benchmark Python and Torch only)
-python benchmark.py --T 256 --W 256 --reps 3 --no-fpga
+python scripts/qkv/verify_260222_semantics.py \
+  --binary-max-tokens 4 --tokens 256 --samples 100
 ```
 
-### 4. Synthesize for your board
+### Quartus / AC620
 
-See [DEVELOPER.md](DEVELOPER.md) for migration instructions.
+Open `hardware/ac620/rosa_qkv_eth.qpf`. The checked-in default is KB2/C2.
+Change `KB` and `C` in `rosa_qkv_eth.qsf` for another supported configuration,
+then run a full compile. See [DEVELOPER.md](DEVELOPER.md) for programming and
+hardware regression commands.
 
-## Benchmark
+## Fitted resource results
 
+Target: EP4CE10F17C8, T=256, Quartus II 13.0. Results include QKV, MII UDP,
+CRC, buffers, CDC and status logic.
+
+| Configuration | Logic elements | Registers | Memory bits | Slow 85 C setup slack RX/TX | TNS |
+|---|---:|---:|---:|---:|---:|
+| KB2/C2 | 4,493 | 3,109 | 69,120 | 10.009 / 13.436 ns | 0 |
+| KB4/C1 | 6,017 | 2,896 | 91,904 | 9.911 / 13.757 ns | 0 |
+
+Detailed core-array exploration is in
+[`results/qkv/resources_ep4ce10.md`](results/qkv/resources_ep4ce10.md).
+
+## Hardware correctness
+
+Both fitted configurations passed strict-length, per-token UDP regression:
+
+| Configuration | Frames | Channel-token checks | Failed | Retries | Errors |
+|---|---:|---:|---:|---:|---:|
+| KB2/C2 | 6,020 | 3,082,240 | 0 | 0 | 0 |
+| KB4/C1 | 6,020 | 1,541,120 | 0 | 0 | 0 |
+
+Simulation additionally covers multiple RX/TX clock phases, bad CRC, short
+frames, duplicate frames, and reset during processing followed by first-frame
+recovery.
+
+## CPU baseline benchmark
+
+T=256, pure Python single-thread SAM baseline; FPGA numbers include the full
+host/UDP/FPGA round trip and per-token correctness checks.
+
+| Configuration | Implementation | Samples | Mean | Median | P95 | Throughput |
+|---|---|---:|---:|---:|---:|---:|
+| KB2/C2 | Python SAM | 1000 | 1.798 ms | 1.428 ms | 3.558 ms | 284,714 channel-token/s |
+| KB2/C2 | FPGA UDP | 1000 | 1.726 ms | 0.922 ms | 4.140 ms | 296,608 channel-token/s |
+| KB4/C1 | Python SAM | 1000 | 0.714 ms | 0.619 ms | 1.410 ms | 358,422 channel-token/s |
+| KB4/C1 | FPGA UDP | 1000 | 2.271 ms | 0.881 ms | 9.280 ms | 112,734 channel-token/s |
+
+KB2/C2 reaches 1.042x the Python SAM throughput and 1.549x the median-latency
+ratio. KB4/C1 is only 0.315x the optimized Python SAM throughput because a
+single-channel job does not amortize UDP and host scheduling overhead. Against
+the direct 260222 brute-force correctness oracle, KB4/C1 is 592.65x faster;
+that figure is not a comparison with an optimized CPU implementation.
+
+Full methodology and raw summary are in
+[`results/qkv/benchmark_2026-08-01.md`](results/qkv/benchmark_2026-08-01.md).
+
+## Why 8-bit does not fit EP4CE10
+
+The verified core uses a dense transition row at every possible SAM node:
+
+```text
+transition_bits = MAX_N * 2^KB * AW
 ```
-Job: 256 channels x 256 tokens = 65,536 SAM ops
-────────────────────────────────────────────────────────────
-Implementation      job time    tokens/s    vs Python  acc
-────────────────────────────────────────────────────────────
-Python (list)       450.9 ms    145,347      1.00x    gold
-Torch CPU           465.9 ms    140,680      0.97x    100%
-Torch CUDA          514.2 ms    127,444      0.88x    100%
-FPGA (UDP)           73.7 ms    888,697      6.11x    100%
-────────────────────────────────────────────────────────────
+
+At T=256, `MAX_N=512` and node address width `AW=9`:
+
+```text
+KB=8: 512 * 256 * 9 = 1,179,648 bits per channel
 ```
 
-## Architecture
+EP4CE10 has only 423,936 embedded memory bits in total. One 8-bit transition
+table alone needs about **2.78 times the entire device memory**, before suffix
+links, max lengths, end positions, V history, Ethernet buffers, and control
+logic are included.
 
-```mermaid
-graph LR
-    A[UDP RX] --> B[RX Buffer]
-    B --> C[rosa_array]
-    C --> D[TX Buffer]
-    D --> E[UDP TX]
-
-    subgraph C [rosa_array]
-        C0[rosa_core #0]
-        C1[rosa_core #1]
-        C2[rosa_core #2]
-        C3[rosa_core #3]
-    end
-```
-
-Each `rosa_core` implements a 23-state FSM that cycles through:
-
-1. **INSERT**: Add the new token to the SAM (create node, walk suffix links,
-   write transitions, clone if needed)
-2. **QUERY**: Walk suffix links from `g` to find the last occurrence's
-   successor symbol
-3. **ENDPOS**: Update `endpos` values along the suffix link chain
-
-The FSM uses 4 dual-port M9K RAM blocks per channel (trans, link, depth,
-endpos) with per-field write enables to prevent stale-data corruption.
-
-## 作者注
-
-在作者[Peng Bo](https://github.com/BlinkDL)发布[ROSA](https://zhuanlan.zhihu.com/p/1960369250049951081)后，很多人质疑其究竟是否可以训练以及这个东西现在的硬件到底能不能跑。
-
-当时便有了一个念头是否可以在FPGA上运行ROSA，在自己的认知里ROSA机制非常适合在FPGA上运算，奈何本人当年也是学艺不精，仅仅看了些入门课程就草草放弃了相关学习，如今已经功力散尽。
-
-早些时候的Vibe coding模型编写verilog也是纯属扯淡。近日无事，翻出了当年的开发板，一开始让DeepseekV4PRO编写，然而一直卡在仿真，烧了近3亿token。
-
-正当要放弃时经人提醒可以让fable 5试试，结果直接秒杀。看着claude code在直接调试我的开发板，仿佛看见原子弹爆炸后面忘了。
-
-总之结果是比较积极的，一个十六年前的芯片用0.2w的功耗在eager实现里跑出了6x的速度。当然现在ROSA已经有了很多又快又能在GPU跑又能训练的变种了，这个意义不是很大。仅供娱乐。
-
-IO用的网线，芯片本身算力也不太行，如果用现在的芯片在PCIE上应该有更好的结果。
+Therefore the dense 8-bit architecture cannot be implemented on EP4CE10.
+Possible future approaches are sparse edge lists, hashed transitions, external
+memory, or a larger FPGA. None is claimed as equivalent to the verified dense
+1/2/4-bit implementation.
 
 ## License
 

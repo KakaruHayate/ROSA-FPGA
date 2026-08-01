@@ -1,214 +1,263 @@
-# Developer Guide — Porting ROSA-FPGA to New Hardware
+# Developer Guide
 
-This document covers migrating the ROSA SAM accelerator to different
-FPGA boards and communication interfaces.
+This guide covers the parameterized RWKV-v8 rosaQKV core, AC620 UDP build,
+verification flow, and porting requirements. The original 1-bit ROSA modules
+remain available at the top level of `rtl/`.
 
-## Architecture Overview
+## 1. Module hierarchy
 
-```
-┌─────────────────────────────────────────────────┐
-│  Host PC (Python / C++ client)                  │
-│  ┌─────────────┐   ┌──────────────────────────┐ │
-│  │ gen_gold.py │   │ benchmark.py / client     │ │
-│  └─────────────┘   └───────────┬──────────────┘ │
-│                                │ UDP / UART      │
-└────────────────────────────────┼─────────────────┘
-                                 │
-┌────────────────────────────────┼─────────────────┐
-│  FPGA                          │                  │
-│  ┌──────────────┐   ┌──────────▼──────────────┐  │
-│  │ Comm IF      │◄──│ Control FSM             │  │
-│  │ (UDP / UART) │   │ (frame ↔ token dispatch)│  │
-│  └──────────────┘   └──────────┬──────────────┘  │
-│                                │ x_bits[3:0]     │
-│                        ┌───────▼────────┐       │
-│                        │  rosa_array    │       │
-│                        │  C=4 channels  │       │
-│                        │  y_idx[7:0]    │       │
-│                        └───────┬────────┘       │
-│                                │                 │
-│  ┌──────────────┐   ┌──────────▼──────────────┐  │
-│  │ Comm IF TX   │◄──│ TX Buffer               │  │
-│  │ (UDP / UART) │   │ (NWORD × 32)             │  │
-│  └──────────────┘   └─────────────────────────┘  │
-└──────────────────────────────────────────────────┘
+```text
+rosa_qkv_eth_top
+├── iprecieve                 MII Ethernet/IP/UDP receiver
+├── crc                       RX and TX Ethernet CRC32
+├── rosa_qkv_array_k
+│   └── rosa_qkv_core_k × C   parameterized QKV suffix automata
+├── ipsend                    MII Ethernet/IP/UDP transmitter
+└── rosa_status               LEDs and optional seven-segment display
 ```
 
-## Module Dependencies
+Portable algorithm modules:
 
-```
-rosa_eth_top      (top-level integration: UDP + rosa_array + buffer)
-├── rosa_array    (channel controller)
-│   └── rosa_core (× C)  ← standalone, reusable
-├── iprecieve     (UDP RX — board-specific)
-├── ipsend        (UDP TX — board-specific)
-└── crc           (CRC32 — board-specific)
-```
+- `rtl/qkv/rosa_qkv_core_k.v`
+- `rtl/qkv/rosa_qkv_array_k.v`
 
-**`rosa_core.v`** and **`rosa_array.v`** are fully portable.
-The top-level integration (`rosa_eth_top.v` and communication modules)
-are board-specific and must be adapted.
+Board/interface-specific modules:
 
-## Porting Steps
+- `rtl/ethernet/*`
+- `hardware/ac620/*`
 
-### 1. Determine T and C
+## 2. Parameters and valid configurations
 
-- `T` = sequence length (max 256 with 8-bit token counter, 512 with 9-bit)
-- `C` = parallel channels (4 in default implementation)
-- Node memory = (2T - 1) × (2 × 9 + 9 + 9 + 9) bits ≈ (2T) × 40 bits
-- M9K blocks ≈ ceil(N / 512) × 4 (one block per RAM array up to 9b × 512)
+| Parameter | Meaning | Current constraint |
+|---|---|---|
+| `T` | tokens per sequence | 256 in the verified build |
+| `KB` | bits per Q/K/V symbol | 1, 2, or 4 |
+| `C` | parallel channels | limited by logic, RAM and byte packing |
+| `HAS_SEG` | build optional display logic | 0 by default |
 
-Typical configurations for common FPGAs:
+The UDP byte protocol requires:
 
-| FPGA | LEs | M9K/M10K | Max T×C | Resource usage |
-|------|-----|----------|---------|---------------|
-| EP4CE10 | 10K | 46 M9K | 256×4 | 4,914 LE, 18 M9K |
-| EP4CE22 | 22K | 153 M9K | 256×8 | ~7K LE, ~30 M9K |
-| EP4CE55 | 55K | 260 M9K | 512×8 | ~15K LE, ~50 M9K |
-
-### 2. Choose Communication Interface
-
-#### Option A: Ethernet (UDP) — as tested
-
-```
-Pros: Higher throughput, standard protocol
-Cons: Requires PHY, MAC, IP/UDP stack (~800 LE, 3 M9K)
-
-Porting: Replace iprecieve/ipsend/crc with your PHY's interface.
-         Keep the frame protocol (request/response byte layout).
+```text
+C * KB       <= 8    request packing
+C * (KB + 1) <= 8    reply packing including nomatch
 ```
 
-#### Option B: UART (Serial)
+Recommended EP4CE10 board configurations:
 
+- KB1/C4
+- KB2/C2
+- KB4/C1
+
+Only KB2/C2 and KB4/C1 have complete fitted UDP and hardware soak-test results
+in the current release.
+
+## 3. QKV processing order
+
+The core differs from the original single-stream ROSA path:
+
+1. query the K automaton with Q using persistent `(node,length)` state;
+2. climb suffix links to choose the longest usable previous match;
+3. emit the successor symbol from V history, or assert `nomatch`;
+4. insert K into the suffix automaton;
+5. update end positions.
+
+Query occurs before insertion. Replacing this core with the older single-stream
+4-bit ROSA changes the algorithm and is not valid.
+
+## 4. Memory model and 8-bit limit
+
+The dense transition RAM width is `(2^KB) * AW`, with one row per possible SAM
+node. For T=256, `MAX_N=512` and `AW=9`.
+
+```text
+KB1:   512 *   2 * 9 =     9,216 transition bits/channel
+KB2:   512 *   4 * 9 =    18,432 transition bits/channel
+KB4:   512 *  16 * 9 =    73,728 transition bits/channel
+KB8:   512 * 256 * 9 = 1,179,648 transition bits/channel
 ```
-Pros: No PHY needed, ~150 LE, single USB cable
-Cons: Lower throughput (~46K tok/s at 921600 baud vs 889K via Ethernet)
 
-Implementation sketch for UART:
+EP4CE10 contains 423,936 embedded memory bits total. A dense KB8 transition
+table cannot fit even before the other RAMs and board integration are added.
+A future 8-bit implementation must change the storage architecture rather than
+only changing `KB`.
 
-1. UART RX: receive T bytes at 921600 baud (or higher)
-2. Feed to rosa_array as tokens arrive
-3. UART TX: send T bytes of results back
+## 5. Core simulation
 
-Protocol: same byte layout as UDP, just over serial.
-```
+Requirements:
 
-#### Option C: PCIe / AXI (for SoC FPGAs)
+- Python 3.10 or newer
+- Icarus Verilog with SystemVerilog support
 
-```
-For Zynq / Intel SoC / Agilex:
-
-1. Connect rosa_array to an AXI4-Stream interface
-2. Use DMA to transfer frame data without CPU intervention
-3. Throughput limited only by the SAM processing latency (~70 cycles/token)
-
-Frame format: same byte layout, streaming via AXI-Stream.
-```
-
-### 3. Adapt the Clock Domain
-
-- `rosa_core.v` runs on a single clock (clk)
-- The default integration uses E_RXC (25 MHz from PHY)
-- For higher throughput, clock the core at the FPGA's maximum
-  (78 MHz on EP4CE10, 100+ MHz on newer FPGAs)
-- Token processing takes 25–200 clock cycles depending on suffix
-  chain length (average ~70 cycles for T=256)
-
-### 4. Verify with Icarus
+Run a QKV core regression from the repository root:
 
 ```bash
-cd rtl
-iverilog -g2012 -o tb_rosa_core.vvp tb_rosa_core.v rosa_core.v
-vvp tb_rosa_core.vvp
-# Expected: 24 checks, 0 errors
+python scripts/qkv/run_core_regression.py --KB 1 --samples 20 --tokens 256
+python scripts/qkv/run_core_regression.py --KB 2 --samples 20 --tokens 256
+python scripts/qkv/run_core_regression.py --KB 4 --samples 20 --tokens 256
 ```
 
-For random regression:
+The script creates a temporary vector file, compiles `tb_rosa_qkv_k.v`, runs
+`vvp`, and requires `RESULT: ALL PASS`.
+
+Direct semantic verification:
 
 ```bash
-cd scripts
-python gen_gold.py --T 256 --samples 100 --seed 42
-cd ../rtl
-# Feed vectors through testbench or FPGA and compare
+python scripts/qkv/verify_260222_semantics.py \
+  --binary-max-tokens 4 --tokens 256 --samples 100
 ```
 
-## Performance Optimization
+This compares the suffix-automaton oracle with a direct longest/recent-match
+reference. The direct implementation is intentionally slow and is used for
+correctness, not performance.
 
-### Bottleneck Analysis (EP4CE10 @ 25 MHz)
+## 6. UDP simulation
 
-```
-┌────────────────────────────────────────────────────┐
-│ Host Python → UDP sendto (≈100 µs)                 │
-│ FPGA: Ethernet RX (≈200 µs @ 25 MHz MII)           │
-│ FPGA: rosa_array (≈20–150 µs per 256-token frame)  │
-│   ├── INSERT: 10–50 cycles/token (avg 20)          │
-│   ├── QUERY:  5–20 cycles/token (avg 8)            │
-│   └── ENDPOS: 5–30 cycles/token (avg 12)           │
-│ FPGA: Ethernet TX (≈200 µs @ 25 MHz MII)           │
-│ Host Python → UDP recvfrom (≈100 µs)               │
-└────────────────────────────────────────────────────┘
+Generate packed frame vectors:
+
+```bash
+python scripts/qkv/gen_qkv_multiframe_vectors.py \
+  --KB 2 --C 2 --frames 16 --tokens 256 --out-dir build/sim-kb2-c2
 ```
 
-**Dominant bottlenecks** (in order):
+Compile from the generated-vector directory so `$readmemh` finds the files:
 
-1. **UDP round-trip latency** (~3 ms per frame, mostly in host
-   network stack, not FPGA)
-2. **MII bandwidth** (25 MHz × 4 bits = 12.5 MB/s, ~200 µs per
-   256-byte frame each direction)
-3. **Actual SAM compute** (fastest of all stages on FPGA)
+```bash
+iverilog -g2012 -s tb_qkv_eth_multiframe \
+  -Ptb_qkv_eth_multiframe.KB=2 \
+  -Ptb_qkv_eth_multiframe.C=2 \
+  -Ptb_qkv_eth_multiframe.TX_PHASE_NS=7 \
+  -o multiframe.vvp \
+  ../../sim/qkv/tb_qkv_eth_multiframe.v \
+  ../../rtl/ethernet/rosa_qkv_eth_top.v \
+  ../../rtl/qkv/rosa_qkv_array_k.v \
+  ../../rtl/qkv/rosa_qkv_core_k.v \
+  ../../rtl/ethernet/rosa_status.v \
+  ../../rtl/ethernet/iprecieve.v \
+  ../../rtl/ethernet/ipsend.v \
+  ../../rtl/ethernet/crc.v
+vvp multiframe.vvp
+```
 
-### To increase throughput
+Repeat with different `TX_PHASE_NS` values to exercise asynchronous MII clock
+phase relationships. The regression used phases 1, 7, 13, 19, 25, 31 and 37 ns.
 
-| Approach | Effort | Gain | Notes |
-|----------|--------|------|-------|
-| UART @ 3 Mbps | Low | ~1.5× | No PHY needed |
-| RGMII / Gigabit | High | ~40× | Requires GbE PHY |
-| Batch protocol | Low | ~2× | Multiple frames per transaction |
-| Higher FPGA clock | Low | ~2–3× | Clock from PLL, not PHY |
-| On-chip buffer | Medium | ~5× | DMA, no host per frame |
-| PCIe on SoC FPGA | High | ~100× | Zynq / Agilex |
+`tb_qkv_eth_abnormal.v` covers:
 
-## Extending the Design
+- bad Ethernet CRC drop;
+- short declared payload drop;
+- recovery on the first valid frame after a drop;
+- duplicate valid frames;
+- reset during processing and first-frame recovery.
 
-### Larger T (sequence length)
+## 7. Clock-domain and reset rules
 
-- Increase `AW` parameter from 9 to `ceil(log2(2T))`
-- Increase `ram_link`, `ram_depth` widths
-- Increase token counter `i` from 8 bits to `ceil(log2(T))`
-- Update MAX_N (needs to be ≥ 2T - 1)
-- For T > 256, M9K depth may not suffice → migrate to external SDRAM
+MII RX and TX are separate 25 MHz clock domains.
 
-### More Channels (C)
+Required rules:
 
-- `rosa_array.v` already supports arbitrary C (via parameter)
-- Each channel adds ~300 LE and 4 M9K
-- For C > 4, the frame protocol needs more bits per byte
+1. mechanical reset asserts asynchronously and de-asserts synchronously in
+   each clock domain;
+2. the RX-domain completion level is synchronized into TX and converted to a
+   one-cycle event before triggering `ipsend`;
+3. TX RAM read request detection, read pointer and read data stay entirely in
+   the TX clock domain;
+4. `tx_finish` is stretched and synchronized back to RX;
+5. receiver re-arm includes completed TX, dropped frame, and asserted reset.
 
-### Folded SAM (run-length compressed)
+Do not sample the short `read_udp_fifo` pulse in the RX clock domain. Doing so
+can miss a read request and duplicate the previous 32-bit reply word.
 
-- The ROSA-Tuning variant only extends the SAM when the symbol changes
-- Reduces node count from 2T to 2R (R = run count)
-- Increases throughput for long series of identical tokens
-- Modify `rosa_core.v` by adding a `prev_x` register and gating
-  the S_NEW → S_CHK transition on x_bit change
+Parallel QKV channels do not necessarily finish in the same cycle. The array
+must latch per-channel result and completion state; a direct combinational
+`&y_valid` can lose completion events.
 
-## Troubleshooting
+## 8. Quartus build for AC620
 
-### "No match" errors on FPGA
+Open:
 
-- Check `c[0] = INVALID` — root's link must be null to terminate walks
-- Verify `bit_hist` is NOT cleared per-token (only shifted)
-- Check per-field write enables are correct
+```text
+hardware/ac620/rosa_qkv_eth.qpf
+```
 
-### Timing failures in Quartus
+The checked-in QSF uses only repository-relative paths. Set parameters in
+`rosa_qkv_eth.qsf`:
 
-- The default 25 MHz clock has large timing margin
-- For higher clock speeds, pipeline the `b_rdata_* → b_pt → next_state` path
-- Add register stages between RAM read outputs and combinational logic
-- Use `FAST_INPUT_REGISTER` / `FAST_OUTPUT_REGISTER` on MII pins
+```tcl
+set_parameter -name T 256
+set_parameter -name KB 2
+set_parameter -name C 2
+set_parameter -name HAS_SEG 0
+```
 
-### UDP timeouts
+Alternative tested settings:
 
-- Verify static ARP entry on host: `arp -s 192.168.0.2 00-0a-35-01-fe-c0`
-- Check firewall is not blocking UDP port 0x8000
-- FPGA does not respond to ICMP ping — use UDP echo test
+```tcl
+set_parameter -name KB 4
+set_parameter -name C 1
+```
+
+Run a full compile:
+
+```bash
+quartus_sh --flow compile hardware/ac620/rosa_qkv_eth
+```
+
+Do not treat Map as final. Verify all of the following:
+
+- Fitter status is successful;
+- final LE/register/memory usage fits the target;
+- TimeQuest setup and hold slack are positive in all models;
+- TNS is zero;
+- Assembler generated a new SOF after the current source change.
+
+## 9. Programming and hardware regression
+
+Program the generated SOF using Quartus Programmer or:
+
+```bash
+quartus_pgm -c "USB-Blaster [USB-0]" -m JTAG \
+  -o "p;hardware/ac620/output_files/rosa_qkv_eth.sof"
+```
+
+Configure the host Ethernet interface for the same subnet. The default Python
+client uses host `192.168.0.3`, FPGA `192.168.0.2`, UDP port `0x8000`.
+The FPGA does not need to answer ICMP for UDP testing to work.
+
+Strict content regression:
+
+```bash
+python scripts/qkv/rosa_qkv_hw_test.py \
+  --KB 2 --C 2 --frames 1000 --T 256 --progress-every 100
+```
+
+The client checks exact reply length and every channel/token result. A reply of
+the correct length alone is not considered a pass.
+
+Benchmark CPU and FPGA together:
+
+```bash
+python scripts/qkv/benchmark_qkv.py \
+  --KB 2 --C 2 --T 256 \
+  --software-iterations 1000 --fpga-frames 1000 \
+  --out-prefix results/qkv/kb2_c2_local
+```
+
+For KB4, use `--skip-bruteforce` for long optimized-SAM runs. The direct
+260222 oracle is orders of magnitude slower and should use a smaller sample
+count.
+
+## 10. Porting
+
+When targeting another board:
+
+1. retain `rosa_qkv_core_k` and `rosa_qkv_array_k`;
+2. replace the Ethernet front end or wrap the array with AXI-Stream, PCIe,
+   UART, or another transport;
+3. preserve the separate `nomatch` bit;
+4. keep per-channel completion latching;
+5. re-run semantic, core, malformed-frame, CDC-phase and hardware soak tests;
+6. synthesize the exact configuration and use fitted resources, not estimates.
+
+For higher throughput, aggregate multiple sequences per transaction or use a
+lower-overhead interface. The current UDP benchmark includes substantial host
+network scheduling latency and is not a pure core-cycle measurement.
