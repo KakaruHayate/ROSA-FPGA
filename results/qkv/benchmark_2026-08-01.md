@@ -1,5 +1,9 @@
 # K-ary QKV ROSA benchmark
 
+[中文摘要](#中文摘要)
+
+This benchmark covers the parameterized QKV family corresponding to RWKV-v8 [`260212_rosa1bitLM_L12.py`](https://github.com/BlinkDL/RWKV-LM/blob/main/RWKV-v8/260212_rosa1bitLM_L12.py) and [`260222_rosa4bitLM_L12.py`](https://github.com/BlinkDL/RWKV-LM/blob/main/RWKV-v8/260222_rosa4bitLM_L12.py). KB2 is an intermediate parameterized extension; no separate upstream 2-bit file is claimed.
+
 ## Method
 
 - Sequence length: T=256.
@@ -32,3 +36,7 @@ A ratio above 1 means the FPGA is faster.
 KB2/C2 approximately breaks even with the optimized Python baseline despite including the complete UDP round trip. KB4/C1 does not beat the optimized Python SAM end-to-end because one channel is too small a job to amortize UDP and host scheduling overhead. The 592.65x result is only a comparison with the brute-force semantic oracle and must not be presented as the speedup over an optimized CPU implementation.
 
 The FPGA mean and P95 contain substantial Windows network scheduling tail latency. A core cycle counter is required before quoting pure accelerator latency.
+
+## 中文摘要
+
+本报告比较参数化 QKV ROSA 的单线程纯 Python SAM 与 AC620/EP4CE10 UDP 端到端性能。KB2/C2 的 FPGA 吞吐为 Python SAM 的 1.042 倍，median 延迟比为 1.549 倍；KB4/C1 的 FPGA 端到端吞吐只有优化 Python SAM 的 0.315 倍，主要因为单通道工作量无法摊薄 UDP 与主机调度开销。FPGA 相对 `260222` 暴力语义 oracle 的 592.65 倍结果仅用于说明与正确性参考的差距，不能称为相对优化 CPU 的加速比。所有 FPGA 回复均完成严格长度和逐 token 内容校验。

@@ -1,9 +1,8 @@
 ROSA FPGA Benchmark Results
 ============================
 Date: 2026-07-06
-Hardware: AC620 (EP4CE10F17C8N) @ 25 MHz MII, connected via USB-Blaster
-Host: Intel I218-V wired Ethernet, static IP 192.168.0.3/24
-FPGA: 192.168.0.2, MAC 00:0a:35:01:fe:c0, UDP port 0x8000
+Hardware: AC620 (EP4CE10F17C8N) @ 25 MHz MII
+Transport: direct host-to-FPGA UDP, port 0x8000
 
 Job: 256 binary channels × 256 tokens = 65,536 SAM operations
 Reps: 3 (median time)
